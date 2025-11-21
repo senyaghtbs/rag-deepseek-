@@ -1,0 +1,158 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Chart.Name }}-rag-api
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: {{ .Chart.Name }}-rag-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ .Chart.Name }}-rag-api
+  template:
+    metadata:
+      labels:
+        app: {{ .Chart.Name }}-rag-api
+    spec:
+      containers:
+      - name: rag-api
+        image: python:3.9-slim
+        command:
+          - "sh"
+          - "-c"
+        args:
+          - |
+            pip install fastapi uvicorn requests &&
+            cat > app.py << 'EOF'
+            from fastapi import FastAPI, HTTPException
+            import requests
+            import json
+            import time
+
+            app = FastAPI()
+
+            QDRANT_URL = "http://rag-deepseek-qdrant:6333"
+            EMBEDDER_URL = "http://rag-deepseek-embedder:8080"
+            DEEPSEEK_API_KEY = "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"
+
+            def call_deepseek(prompt):
+                try:
+                    response = requests.post(
+                        "https://openrouter.ai/api/v1/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {DEEPSEEK_API_KEY}",
+                            "Content-Type": "application/json"
+                        },
+                        json={
+                            "model": "deepseek/deepseek-chat",
+                            "messages": [{"role": "user", "content": prompt}],
+                            "max_tokens": 1000
+                        },
+                        timeout=60
+                    )
+                    if response.status_code == 200:
+                        result = response.json()
+                        return result["choices"][0]["message"]["content"]
+                    return f"API Error: {response.status_code}"
+                except Exception as e:
+                    return f"Connection Error: {str(e)}"
+
+            @app.post("/query")
+            async def rag_query(request: dict):
+                start_time = time.time()
+                question = request.get("question", "").strip()
+                if not question:
+                    raise HTTPException(400, "Question is required")
+
+                collection = request.get("collection", "documents")
+                limit = request.get("limit", 5)
+
+                try:
+                    # 1. Get embedding
+                    embed_response = requests.post(
+                        f"{EMBEDDER_URL}/vectors",
+                        json={"text": question},
+                        timeout=10
+                    )
+                    query_vector = embed_response.json()["vector"]
+
+                    # 2. Search in Qdrant
+                    search_response = requests.post(
+                        f"{QDRANT_URL}/collections/{collection}/points/search",
+                        json={
+                            "vector": query_vector,
+                            "limit": limit,
+                            "with_payload": True
+                        },
+                        timeout=10
+                    )
+                    search_results = search_response.json()
+
+                    if not search_results.get("result"):
+                        return {
+                            "answer": "No relevant information found.",
+                            "sources": [],
+                            "processing_time": round(time.time() - start_time, 2)
+                        }
+
+                    # 3. Prepare context
+                    sources = []
+                    for hit in search_results["result"]:
+                        sources.append({
+                            "text": hit["payload"]["text"],
+                            "score": hit["score"]
+                        })
+
+                    context = "\n".join([hit["payload"]["text"] for hit in search_results["result"]])
+
+                    # 4. Generate answer with DeepSeek
+                    prompt = f"Context: {context}\n\nQuestion: {question}\n\nAnswer based on context:"
+                    answer = call_deepseek(prompt)
+
+                    return {
+                        "answer": answer,
+                        "sources": sources,
+                        "context_used": len(sources),
+                        "processing_time": round(time.time() - start_time, 2),
+                        "model": "deepseek-chat"
+                    }
+
+                except Exception as e:
+                    raise HTTPException(500, f"RAG error: {str(e)}")
+
+            @app.get("/health")
+            async def health():
+                return {"status": "healthy"}
+
+            if __name__ == "__main__":
+                import uvicorn
+                uvicorn.run(app, host="0.0.0.0", port=9000)
+            EOF
+            python app.py
+        ports:
+        - containerPort: 9000
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Chart.Name }}-rag-api
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: {{ .Chart.Name }}-rag-api
+spec:
+  type: ClusterIP
+  selector:
+    app: {{ .Chart.Name }}-rag-api
+  ports:
+  - port: 9000
+    targetPort: 9000
+    protocol: TCP

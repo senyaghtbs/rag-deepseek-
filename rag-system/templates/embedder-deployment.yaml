@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Chart.Name }}-embedder
+  namespace: {{ .Values.global.namespace }}
+  labels:
+    app: {{ .Chart.Name }}-embedder
+    app.kubernetes.io/name: {{ .Chart.Name }}-embedder
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: {{ .Chart.Name }}-embedder
+  template:
+    metadata:
+      labels:
+        app: {{ .Chart.Name }}-embedder
+    spec:
+      containers:
+      - name: embedder
+        image: semitechnologies/transformers-inference:intfloat-multilingual-e5-large
+        ports:
+        - containerPort: 8080
+        env:
+        - name: MODEL_NAME
+          value: "intfloat/multilingual-e5-large"
+        - name: TASK
+          value: "feature-extraction"
+        - name: TRANSFORMERS_CACHE
+          value: "/cache"
+        resources:
+          requests:
+            memory: "4Gi" 
+            cpu: "1000m"
+          limits:
+            memory: "8Gi"
+            cpu: "2000m"
+        volumeMounts:
+        - name: cache
+          mountPath: /cache
+      volumes:
+      - name: cache
+        emptyDir: {}

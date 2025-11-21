@@ -1,0 +1,11 @@
+apiVersion: v2
+appVersion: "1.0"
+dependencies:
+- condition: qdrant.enabled
+  name: qdrant
+  repository: https://qdrant.github.io/qdrant-helm
+  version: 0.9.0
+description: A RAG system with Qdrant and Embedder
+name: rag-deepseek
+type: application
+version: 0.1.0

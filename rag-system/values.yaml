@@ -1,0 +1,14 @@
+global:
+  namespace: rag-deepseek
+
+qdrant:
+  enabled: true
+
+embedder:
+  enabled: true
+
+llm:
+  enabled: true
+
+rag_api:
+  enabled: true
